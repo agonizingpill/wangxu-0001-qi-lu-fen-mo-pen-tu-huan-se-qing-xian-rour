@@ -17,6 +17,15 @@ def vector(row):
     return [row[key] for key in FEATURES]
 
 
+def corpus_digest(history) -> str:
+    """Stable SHA-256 over exactly the rows used to train one decision."""
+    payload = [
+        {key: row[key] for key in (*FEATURES, "sample_id", "contaminated")}
+        for row in history
+    ]
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def score(history, coupon):
     labels = [row["contaminated"] for row in history]
     if len(history) < MIN_TRAINING_COUNT or len(set(labels)) < 2:
@@ -31,5 +40,4 @@ def score(history, coupon):
     model = make_pipeline(transform, LogisticRegression(C=1.0, max_iter=250, random_state=19))
     model.fit([vector(row) for row in history], labels)
     probability = float(model.predict_proba([vector(coupon)])[0][1])
-    digest = sha256(json.dumps(history, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return probability, digest
+    return probability, corpus_digest(history)

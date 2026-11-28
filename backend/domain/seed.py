@@ -10,13 +10,19 @@ def seed(conn):
         ON CONFLICT (code) DO NOTHING
         """
     )
+    rows = list(samples())
+    furnace_codes = sorted({row[1] for row in rows})
     with conn.cursor() as cursor:
         cursor.executemany(
+            "INSERT INTO furnace_lots(code) VALUES (%s) ON CONFLICT (code) DO NOTHING",
+            [(code,) for code in furnace_codes],
+        )
+        cursor.executemany(
             """
-            INSERT INTO pigment_history(sample_id,previous_color,target_color,purge_seconds,specks,
-                color_delta,residue_mg,contaminated)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            INSERT INTO pigment_history(sample_id,furnace_code,previous_color,target_color,purge_seconds,
+                specks,color_delta,residue_mg,contaminated)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT (sample_id) DO NOTHING
             """,
-            samples(),
+            rows,
         )

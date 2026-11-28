@@ -17,5 +17,7 @@ def samples():
             delta = round(max(0.05, random.gauss(0.10 + 0.032 * residue, 0.24)), 2)
             # Label encodes the follow-up inspector's acceptance measurement.
             inspected_signal = 0.055 * residue + 0.40 * spots + 1.1 * delta + random.gauss(0, 0.5)
-            yield (f"LAB-{index:02}-{replicate + 1:02}", previous.value, target.value,
+            # 同炉标样可能一起偏色：每种转换的同一复现轮次归入同一炉号（每炉 12 片）。
+            furnace_code = f"FN-{replicate + 1:02d}"
+            yield (f"LAB-{index:02}-{replicate + 1:02}", furnace_code, previous.value, target.value,
                    purge, spots, delta, residue, inspected_signal >= 4.5)

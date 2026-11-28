@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from core.errors import DomainError
 from domain.changeover_book import find_changeover
 from domain.grade_policy import Color, MAX_RELEASE_DELTA, MAX_RELEASE_SPECKS, Phase, ShopCode
+from domain.screening_run import require_live_verdict
 
 
 class FirstArticle(BaseModel):
@@ -21,6 +22,8 @@ def verify_article(conn, code, body, actor):
     change = find_changeover(conn, code, lock=True)
     if change["phase"] != Phase.RELEASE_READY:
         raise DomainError(409, "The current cleanout coupon must clear screening before first-article review")
+    # 撤回与签字同时提交时由行锁串行；失效的旧判晚回也不能放行。
+    require_live_verdict(conn, body.coupon_serial)
     current = conn.execute(
         """
         SELECT c.serial,c.taken_by FROM check_coupons c

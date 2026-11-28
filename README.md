@@ -46,20 +46,34 @@ curl -fsS http://127.0.0.1:18420/auth/login \
 |---|---|---|
 | 喷房与换色序列 | `GET/POST /lines`、`GET/POST /changeovers`、`GET /changeovers/{code}` | 出发颜色等于当前已放行颜色，单线单活动工单 |
 | 隔离及试片 | `POST /changeovers/{code}/isolation`、`POST /changeovers/{code}/coupons`、`GET /changeovers/{code}/cleanout` | 每轮引用唯一已封隔离桶，只登记一张试片，留存各轮证据 |
-| 标样与模型 | `GET /calibration/coverage`、`POST /calibration/references`、`GET /jobs/{job_id}` | 标样以唯一编号追加；词汇覆盖、样本量和标签双类是计算条件 |
-| 首件与交接 | `POST /changeovers/{code}/first-article`、`GET /changeovers/{code}/handoff` | 首件须独立于试片人员、与当前轮和目标颜色一致；色差 ≤1.0 且异色点 ≤2 |
+| 标样与模型 | `GET /calibration/coverage`、`POST /calibration/references`、`GET /jobs/{job_id}` | 标样以唯一编号追加并登记炉号；无炉号标样可登记但不入训；词汇覆盖、样本量和标签双类是计算条件 |
+| 炉号撤回与筛查留痕 | `POST /calibration/furnaces/withdraw`、`GET /calibration/furnaces`、`GET /changeovers/{code}/screening` | 撤回仅管理员；待签试片用过该炉即判失效并重算，已签交接留原判 |
+| 首件与交接 | `POST /changeovers/{code}/first-article`、`GET /changeovers/{code}/handoff` | 首件须独立于试片人员、与当前轮和目标颜色一致；色差 ≤1.0 且异色点 ≤2；筛查阻塞或判失效时拒签 |
+
+## 炉号与逐炉筛查
+
+同炉标样可能一起偏色，因此模型结论必须对单个炉号的去留保持稳健：
+
+1. **登记入训**：标样登记时带 `furnace_code`，炉号首次出现即建档。没有炉号的标样允许登记，但不进入任何训练语料。
+2. **送检定样**：试片送检时把当时“已登记炉号且未撤回”的标样编号固化为 `screening_runs` 快照。筛查中断（如 worker 重启）后仍按这版快照恢复，事后新登记或撤回的标样不改变在途运行的用样。
+3. **全样风险**：用快照语料训练逻辑回归，得到夹色概率与 `hold/inspect` 判定，留存样本数、阈值和语料 SHA-256。
+4. **逐炉剔除重算**：对快照中的每个炉号做留一炉（leave-one-furnace-out）重算。剔除后翻判（`hold`↔`inspect`）记 `flips_decision`，样本数低于 24、标签只剩单类或丢失颜色词汇记 `insufficient_corpus`。
+5. **暂停签放**：只要有一个炉号命中上述情形，运行标记为 `blocked`，结果列出炉号，不写正式判定，换色单停在 `held`，首件签放被拒。
+6. **撤回失效**：管理员撤回炉号后，所有仍待签（`screening/release_ready/held`）且快照用过该炉的试片，当前判立即作废：旧运行置 `superseded`、删除正式判定、换色单回到 `screening`，并入队按“当前有效标样”重新固化的下一版运行。已 `released` 的交接保留原判，不追溯。
+7. **并发口径**：撤回与首件签字同时提交时，由换色单与筛查运行的行锁串行，先办成的事务生效：签字先提交则撤回不再推翻；撤回先提交则旧判失效、签字被拒。已作废运行的作业即使晚回也只返回 `stale`，不会重新放行。
 
 ## 模型口径
 
-每项作业读取按标样编号排序的历史，分别独热编码上色和目标色，标准化清线时长、试片异色点、色差、残粉质量，使用 L2 正则化逻辑回归计算夹色概率。概率达到 0.45 时进入复洗，其他结果进入人工首件核验。作业保留概率、阈值、样本数和训练语料 SHA-256。训练至少需要 24 个标样、两个标签类别及对应的新旧颜色词汇。模拟标样使用随机种子 31109，模型参数固定，回放同一输入得到同一结论。
+每项作业读取送检时固化的标样快照，按标样编号排序，分别独热编码上色和目标色，标准化清线时长、试片异色点、色差、残粉质量，使用 L2 正则化逻辑回归计算夹色概率。概率达到 0.45 时进入复洗，其他结果进入人工首件核验。全样判定之后再对每个炉号做留一炉重算，剔除后翻判或凑不齐训练样本即暂停签放。作业保留概率、阈值、样本数和训练语料 SHA-256。训练至少需要 24 个标样、两个标签类别及对应的新旧颜色词汇。模拟标样使用随机种子 31109，模型参数固定，回放同一输入得到同一结论。144 个模拟标样按复现轮次归入 12 个炉号（每炉 12 片），用于演示同炉偏色与逐炉筛查。
 
 ## 结构及配置
 
 | 路径 | 职责 |
 |---|---|
-| `backend/domain/` | 换色约束、隔离计量、校准样本、模型、独立首件、HTTP 路由 |
+| `backend/domain/` | 换色约束、隔离计量、校准样本、炉号撤回、逐炉筛查、模型、独立首件、HTTP 路由 |
 | `backend/migrations/` | PostgreSQL 领域表、唯一索引、外键 |
 | `backend/core/` | JWT、异常映射、请求 ID、审计、队列、心跳 |
+| `backend/tests/` | 基于真实 PostgreSQL 的炉号筛查、撤回失效与并发签放测试（需 `TEST_DATABASE_URL`） |
 | `backend/scripts/seed_demo.py` | 演示数据初始化、内容指纹 |
 | `gateway/default.conf` | API 转发 |
 | `docker-compose.yml` | 网关、API、worker、数据库、Redis |
